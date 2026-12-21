@@ -18,7 +18,7 @@ jobs:
         include:
           - os: windows-latest
             asset: AlacakaranlikSponsor-windows.zip
-          - os: macos-14            # Apple Silicon (M1/M2/M3/M4)
+          - os: macos-latest        # Apple Silicon (M1/M2/M3/M4)
             asset: AlacakaranlikSponsor-macos.zip
           - os: ubuntu-22.04        # eski glibc: yeni dağıtımlarda da çalışır
             asset: AlacakaranlikSponsor-linux.tar.gz
