@@ -1,0 +1,19 @@
+# Takımın iç dosyaları, kullanıcı verisi, ortam ve derleme çıktıları — ASLA depoya girmez
+takim_dosyalari/
+*.xlsx
+*.csv
+data/
+data_demo/
+yerel_ai/
+.venv/
+.cache/
+build/
+dist/
+__pycache__/
+*.pyc
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.eml
+*.mbox
+*.log
