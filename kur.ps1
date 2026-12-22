@@ -56,6 +56,14 @@ function Install-AlacakaranlikSponsor {
             Invoke-WebRequest -Uri "https://github.com/$Repo/releases/download/$Tag/$name" -OutFile $out -UseBasicParsing
         }
     }
+    # Get-FileHash / Expand-Archive betik modullerine dayanir; ortam degiskenleri (PSModulePath) farkli bir
+    # PowerShell surumunden geliyorsa yuklenemeyebilir. Bu yuzden SHA-256 ve ZIP acma dogrudan .NET ile yapilir.
+    function Get-Sha256($path) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $fs = [IO.File]::OpenRead($path)
+        try { $bytes = $sha.ComputeHash($fs) } finally { $fs.Dispose(); $sha.Dispose() }
+        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLower()
+    }
     function Get-Free($path) {
         try { return (Get-PSDrive -Name ([IO.Path]::GetPathRoot($path).Substring(0, 1)) -ErrorAction Stop).Free } catch { return $null }
     }
@@ -108,7 +116,7 @@ function Install-AlacakaranlikSponsor {
             if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $Asset) { $expected = $Matches[1].ToLower() }
         }
         if (-not $expected) { return (Fail "Dogrulama dosyasinda $Asset bulunamadi.") }
-        $actual = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLower()
+        $actual = Get-Sha256 $Zip
         if ($actual -ne $expected) { return (Fail 'Indirilen paket bozuk veya degistirilmis (SHA-256 uyusmuyor).') }
         $need = 0
         try {
@@ -129,7 +137,7 @@ function Install-AlacakaranlikSponsor {
         # 4) hazirlik klasorunde ac ve dogrula
         Say '[3/4] Yeni surum hazirlaniyor...'
         try {
-            Expand-Archive -LiteralPath $Zip -DestinationPath $Stage -Force
+            [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Stage)
         } catch { return (Fail "Paket acilamadi: $($_.Exception.Message)") }
         $NewDir = Join-Path $Stage $App
         $NewExe = Join-Path $NewDir "$App.exe"

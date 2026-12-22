@@ -81,6 +81,8 @@ def _run(home: Path, source: Path, tag: str, **extra_env):
     if IS_WIN:
         env["ALACAKARANLIK_INSTALL_BASE"] = str(home / "Programs")
         env["APPDATA"] = str(home / "Roaming")
+        # Win+R ile çalıştırılmış gibi temiz ortam: CI'daki PowerShell 7'nin modül yolu Windows PowerShell 5.1'e geçmesin
+        env.pop("PSModulePath", None)
         cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "kur.ps1")]
     else:
         env["HOME"] = str(home)

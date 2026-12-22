@@ -229,7 +229,9 @@ def _zip_with(path: Path, members: dict, db_bytes: bytes | None = None, symlink:
         if db_bytes is not None:
             z.writestr(service.DB_NAME, db_bytes)
         for name, data in members.items():
-            z.writestr(name, data)
+            info = zipfile.ZipInfo("x")
+            info.filename = name                 # ZipInfo Windows'ta '\\'yi '/' yapar; adı ham hâliyle yaz
+            z.writestr(info, data)
         if symlink:
             info = zipfile.ZipInfo(symlink)
             info.external_attr = (0o120777 << 16)
@@ -242,12 +244,16 @@ def _zip_with(path: Path, members: dict, db_bytes: bytes | None = None, symlink:
     ({"/mutlak.txt": b"x"}, None, "güvenli olmayan"),
     ({"ekler/../../disari.txt": b"x"}, None, "güvenli olmayan"),
     ({"C:/windows.txt": b"x"}, None, "güvenli olmayan"),
-    ({"ekler\\ters.txt": b"x"}, None, "güvenli olmayan"),
+    ({"ekler\\..\\..\\disari.txt": b"x"}, None, "güvenli olmayan"),     # her platformda reddedilmeli
+    pytest.param({"ekler\\ters.txt": b"x"}, None, "güvenli olmayan", marks=pytest.mark.skipif(
+        sys.platform == "win32", reason="Windows'ta zipfile okurken '\\'yi '/' yapar; ad o hâliyle güvenli (ekler/ters.txt)")),
     ({"beklenmeyen.txt": b"x"}, None, "beklenmeyen"),
     ({}, "ekler/link", "symlink"),
 ])
 def test_malicious_archives_rejected(db, paths, tmp_path, members, symlink, match):
-    dbb = paths.db.read_bytes()
+    copy = tmp_path / "tutarli.sqlite3"
+    dbmod.sqlite_backup(paths.db, copy)            # WAL içeriği dahil tutarlı kopya
+    dbb = copy.read_bytes()
     z = _zip_with(tmp_path / "kotu.zip", members, dbb, symlink)
     with pytest.raises(service.BackupError, match=match):
         service.verify_backup(z)
