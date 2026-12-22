@@ -81,8 +81,9 @@ sürüme dokunmaz.
 ## Geri dönüş planı
 
 - **Kullanıcı tarafı:** Güncelleme başarısız olursa eski sürüm zaten yerinde kalır. Yeni sürümde sorun çıkarsa
-  önceki sürüme dönmek için Releases'tan eski sürümün paketini elle kur (README → "Komut çalıştırmadan kurmak")
-  ya da `ALACAKARANLIK_TAG=v1.0.0` ortam değişkeniyle kurulum betiğini çalıştır.
+  önceki sürüme dönmek için Releases'tan eski sürümün paketini elle kur (README → "Komut çalıştırmadan kurmak").
+  v1.0.1 ve sonrası için kurulum betiği `ALACAKARANLIK_TAG=v1.0.1` gibi bir etiketle de çalıştırılabilir; **v1.0.0
+  bu yolla kurulamaz** (o sürümde SHA256SUMS.txt ve surum.txt yok, betik bilerek reddeder), elle kurulmalıdır.
 - **Veri tarafı:** Veritabanı ilk kez yeni bir şemaya geçerken `yedekler/migration_oncesi_v*_*.sqlite3` kopyası
   alınır. v1.0.1 şemayı değiştirmez (v3'te kalır), yani v1.0.0'a dönüşte veri uyumludur. Daha yeni bir şemayla
   yazılmış veriyi eski sürüm açmaz ve hiçbir şeyi değiştirmeden uyarır.
