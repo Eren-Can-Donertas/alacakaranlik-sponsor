@@ -87,6 +87,9 @@ sürüme dokunmaz.
 - **Veri tarafı:** Veritabanı ilk kez yeni bir şemaya geçerken `yedekler/migration_oncesi_v*_*.sqlite3` kopyası
   alınır. v1.0.1 şemayı değiştirmez (v3'te kalır), yani v1.0.0'a dönüşte veri uyumludur. Daha yeni bir şemayla
   yazılmış veriyi eski sürüm açmaz ve hiçbir şeyi değiştirmeden uyarır.
+  **Dikkat:** v1.0.1 ve sonrasının aldığı yedekler (`manifest.json` içerir) v1.0.0 tarafından geri yüklenemez; v1.0.0
+  bunları "beklenmeyen yol" diye reddeder. v1.0.0'a dönülürse yalnız v1.0.0 ile alınmış yedekler geri yüklenebilir
+  (veritabanının kendisi iki sürümde de açılır).
 - **Depo tarafı:** Sorunlu bir sürümü Releases'ta "pre-release" yap ya da sil; `releases/latest` bir önceki
   sürümü göstermeye başlar. main'deki birleştirmeyi `git revert -m 1 <birleştirme-commit>` ile geri al.
 
