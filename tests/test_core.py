@@ -37,8 +37,10 @@ def run_all(eng, limit=50):
 # ---------------------------------------------------------------- liste / tekrar
 def test_import_flags_and_idempotent(db, paths, demo_list, tmp_path):
     assert demo_list.added == 14
-    typo = inst_by_email(db, "bilgi@gmial.com")
-    assert "yazım hatası" in typo["email_warning"] and typo["email"] == "bilgi@gmial.com"   # düzeltilmedi
+    typo = inst_by_email(db, "bilgi@hatali-adres.example.c")
+    assert "şüpheli" in typo["email_warning"] and typo["email"] == "bilgi@hatali-adres.example.c"   # düzeltilmedi
+    st, w = im.validate_email("bilgi@gmial.com")                 # alan adı yazım hatası tespiti (yalnız metin)
+    assert st == "suspicious" and "yazım hatası" in w
     a, b = inst_by_email(db, "kurumsal@anadoluenerji.example"), inst_by_email(db, "ik@anadoluenerji.example")
     assert a["dup_review"] == b["dup_review"] == "needs_review"
     assert im.sendable_reason(db, a, "first").startswith("Olası tekrar")
@@ -778,3 +780,23 @@ def test_providers_and_export_columns(db, paths, demo_list):
     assert headers[:3] == ["Şirket / kurum", "Kurumsal e-posta", "Görevli ekip üyesi"]
     r = next(r for r in rows if r[1] == "sponsorluk@gokayhavacilik.example")
     assert r[2] == "Deniz" and r[9] == "PCB üretimi ve elektronik komponent desteği" and r[11] == "P1"
+
+
+def test_export_formula_injection_all_text_columns(db, paths, demo_list):
+    """Firma listesinden gelen her metin alanı (talep, sorumlu, web, telefon, yetkili…) formül olarak çalışmamalı."""
+    evil = {"name": "=cmd|' /C calc'!A0", "request_text": "+SUM(1,2)", "assignee": "@Deniz", "website": "-2+3",
+            "phone": "\t=1", "contact_name": "\r=2", "note": "=HYPERLINK(\"http://x.example\")"}
+    i = inst_by_email(db, "sponsorluk@gokayhavacilik.example")
+    db.x("UPDATE institutions SET " + ", ".join(f"{k}=?" for k in evil) + " WHERE id=?", (*evil.values(), i["id"]))
+    import openpyxl
+    x = im.export_status(db, paths.exports / "kotu.xlsx")
+    ws = openpyxl.load_workbook(x).active
+    values = [c.value for row in ws.iter_rows() for c in row]
+    assert all(c.data_type != "f" for row in ws.iter_rows() for c in row)
+    for v in evil.values():          # başına ' eklenmiş, metin olarak duruyor (XML, \r'yi \n'ye normalleştirir)
+        assert "'" + v.replace("\r", "\n") in values, repr(v)
+    csvt = im.export_status(db, paths.exports / "kotu.csv").read_text(encoding="utf-8-sig")
+    for v in ("=cmd", "+SUM", "@Deniz", "-2+3"):
+        assert f";{v}" not in csvt and f"\n{v}" not in csvt and f"'{v}" in csvt
+    j = json.loads(im.export_status(db, paths.exports / "kotu.json").read_text(encoding="utf-8"))
+    assert any(r["Şirket / kurum"] == evil["name"] for r in j)        # JSON verisi değiştirilmez

@@ -1,6 +1,8 @@
 """Demo verisi: örnek firma listesi ve sahte gelen yanıtlar. Yalnız demo modunda/testlerde kullanılır.
 
-Bütün adresler `.example` alan adındadır (RFC 2606: gerçek dünyada teslim edilemez).
+Bütün adresler gerçek dünyada teslim edilemez: `.example` alan adı (RFC 2606) kullanılır. Yazım hatası örneği
+`hatali-adres.example.c` adresidir (tek harfli üst düzey alan adları hiçbir zaman atanmaz). Demo modunda ayrıca
+netguard ile dış ağ bağlantısı tamamen kapalıdır.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ SkyParts Ltd (demo);John Miller;info@skyparts.example;en;In-kind;;Elektrik / avi
 Yıldız Teknoloji (demo);;iletisim@yildiztek.example;tr;Ürün;Görev bilgisayarı ve kamera numunesi;Bilgisayar / yazılım;Deniz;P2;;;Otomatik yanıt örneği;
 Geri Dönen Adres (demo);;bounce@yokboyle.example;tr;;;;Deniz;5;;;SMTP reddi örneği;
 DSN Örneği (demo);;dsn@teslimhatasi.example;tr;;;;Deniz;5;;;Sonradan geri dönen ileti örneği;
-Hatalı Adres (demo);;bilgi@gmial.com;tr;;;;Deniz;5;;;Yazım hatası örneği;
+Hatalı Adres (demo);;bilgi@hatali-adres.example.c;tr;;;;Deniz;5;;;Yazım hatası örneği;
 Adresi Olmayan Firma (demo);;;tr;;;;Deniz;5;;;;
 Eski Temas (demo);;info@eskitemas.example;tr;;;;Deniz;4;İlk temas gönderildi;03.10.2026;Daha önce yazıldı;
 Yazma Dedi (demo);;info@yazmadedi.example;tr;;;;Deniz;4;Yeniden yazma;;;

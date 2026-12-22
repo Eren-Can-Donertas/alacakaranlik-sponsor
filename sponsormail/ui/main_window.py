@@ -12,7 +12,7 @@ from .. import imap, pop3, sendqueue as sq, service, tracking
 from ..db import get_limits
 from ..team import APP_NAME, get_team
 from ..timeutil import display, now_utc, to_iso
-from .common import Ctx, ask_password, warn
+from .common import Ctx, PageContainer, ask_password, muted, scroll_wrap, warn
 from .drafts_page import DraftsPage
 from .institutions_page import InstitutionsPage
 from .queue_page import QueuePage
@@ -110,7 +110,7 @@ class Dashboard(QWidget):
             "<b>Sponsorluk sözü:</b> " + (" · ".join(f"{r['s']:,.0f} {r['cur']} ({r['n']} firma)" for r in pl) or "—")
             + (f" · tutarı belirtilmeyen: {unspecified} firma" if unspecified else "")
             + " &nbsp;|&nbsp; <b>Fiilen alınan:</b> " + (" · ".join(f"{r['s']:,.0f} {r['cur']}" for r in rc) or "—")
-            + " <span style='color:#666'>(farklı para birimleri toplanmaz)</span>")
+            + f" <span style='color:{muted()}'>(farklı para birimleri toplanmaz)</span>")
         horizon = to_iso(now_utc() + timedelta(days=21))
         lines = []
         for t in db.q("SELECT t.*, i.name FROM tasks t LEFT JOIN institutions i ON i.id=t.institution_id WHERE t.done=0 "
@@ -140,7 +140,7 @@ class Dashboard(QWidget):
             *([f"<b>Yerel AI:</b> {a.get('model')}"] if a.get("model") else []),
             *(["<b>İçe aktarılan eski yazışmalar:</b> " + "; ".join(f"{x}: {n} ileti, {k} adres"
                                                                for x, n, k in hs["by_account"])] if hs["by_account"] else []),
-            "<span style='color:#666'>Uygulama kapalıyken veya bilgisayar uyurken gönderim ve eşitleme yapılmaz.</span>",
+            f"<span style='color:{muted()}'>Uygulama kapalıyken veya bilgisayar uyurken gönderim ve eşitleme yapılmaz.</span>",
         ]
         self.health.setText("<br><br>".join(rows))
 
@@ -154,7 +154,7 @@ class MainWindow(QMainWindow):
         self.ctx, self.lock, self._syncing = ctx, lock, False
         from .. import __version__
         self.setWindowTitle(f"{APP_NAME} {__version__}" + (" — DEMO" if ctx.demo else ""))
-        self.resize(1400, 860)
+        self._fit_to_screen()
         self.setStyleSheet(STYLE)
         central = QWidget()
         outer = QVBoxLayout(central)
@@ -169,7 +169,7 @@ class MainWindow(QMainWindow):
         h.setSpacing(0)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(210)
+        self.nav.setFixedWidth(180)
         self.stack = QStackedWidget()
         self.pages = {}
         builders = {"dashboard": Dashboard, "institutions": InstitutionsPage, "drafts": DraftsPage, "queue": QueuePage,
@@ -180,10 +180,16 @@ class MainWindow(QMainWindow):
             self.nav.addItem(it)
         for key, _ in self.NAV:
             self.pages[key] = builders[key](ctx, self)
+            holder = PageContainer()
+            hl = QVBoxLayout(holder)
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(self.pages[key])
             wrap = QWidget()
             wl = QVBoxLayout(wrap)
-            wl.addWidget(self.pages[key])
-            self.stack.addWidget(wrap)
+            wl.addWidget(holder)
+            # sayfa pencereye sığmıyorsa (küçük dizüstü ekranı, yüksek DPI) alanları ezmek yerine kaydırılır
+            sc = scroll_wrap(wrap, horizontal=True)
+            self.stack.addWidget(sc)
         h.addWidget(self.nav)
         h.addWidget(self.stack, 1)
         outer.addLayout(h, 1)
@@ -206,6 +212,21 @@ class MainWindow(QMainWindow):
                 "ulaşmadığı bilinmiyor; otomatik olarak yeniden GÖNDERİLMEYECEK.\nGönderim kuyruğu > Hatalar sekmesinden inceleyin."))
         self.nav.setCurrentRow(0)
         QTimer.singleShot(600, self._startup_password)
+
+    def _fit_to_screen(self):
+        """Pencereyi ekranın kullanılabilir alanına sığdırır (1366×768 ve %125-%200 ölçekte de taşmaz)."""
+        self.setMinimumSize(600, 300)
+        scr = self.screen() or QApplication.primaryScreen()
+        if scr is None:
+            self.resize(1280, 800)
+            return
+        av = scr.availableGeometry()
+        w, h = min(1400, int(av.width() * 0.94)), min(880, int(av.height() * 0.92))
+        self.resize(max(600, w), max(300, h))
+        self.move(av.x() + (av.width() - self.width()) // 2, av.y() + max(0, (av.height() - self.height()) // 3))
+
+    def unsaved_pages(self):
+        return [k for k in ("institutions", "drafts") if hasattr(self.pages.get(k), "is_dirty") and self.pages[k].is_dirty()]
 
     def goto(self, key: str):
         self.nav.setCurrentRow([k for k, _ in self.NAV].index(key))
@@ -295,18 +316,40 @@ class MainWindow(QMainWindow):
                 warn(self, "Eşitleme başarısız: " + msg)
         ctx.run(job, done, err, busy="Gelen kutusu eşitleniyor…")
 
-    def restore_and_quit(self, zip_path):
+    def restore_and_quit(self, zip_path) -> bool:
+        """Tüm bağlantıları kapatıp güvenli geri yüklemeyi çalıştırır. Başarılıysa uygulama kapanır; başarısızsa
+        mevcut veriler korunmuştur, veritabanı yeniden açılır ve uygulama çalışmaya devam eder."""
+        from ..db import Database
+        self.sync_timer.stop()
+        self.pages["queue"].shutdown()
+        self.ctx.pool.waitForDone(30000)
+        self.ctx.db.close()
+        mode = "demo" if self.ctx.demo else "real"
         try:
-            self.ctx.db.close()
-            safety = service.restore_backup(self.ctx.paths, zip_path)
-            QMessageBox.information(self, "Geri yükleme", f"Yedek geri yüklendi.\nÖnceki durumun yedeği: {safety}\n"
-                                                           "Uygulama şimdi kapanacak; yeniden açın.")
-        except Exception as e:
-            QMessageBox.critical(self, "Geri yükleme başarısız", str(e))
+            res = service.restore_backup(self.ctx.paths, zip_path, expect_mode=mode)
+        except (service.BackupError, service.RestoreError) as e:
+            self.ctx.db = Database(self.ctx.paths.db, backup_dir=self.ctx.paths.backups)
+            self.apply_sync_interval()
+            QMessageBox.critical(self, "Geri yükleme yapılmadı", f"{e}\n\nMevcut verilerin değişmedi.")
+            self.ctx.data_changed.emit()
+            return False
+        self._restored = True
+        self._refresh_timer.stop()
+        self.ctx.blockSignals(True)            # kapalı veritabanına erişen yenileme olmasın
+        QMessageBox.information(self, "Geri yükleme tamamlandı",
+                                f"Yedek geri yüklendi.\nÖnceki durumun güvenlik yedeği: {res.safety_backup}\n\n"
+                                "Uygulama şimdi kapanacak; yeniden açın.")
         self.lock.release()
         QApplication.instance().exit(0)
+        return True
 
     def closeEvent(self, ev):
+        if getattr(self, "_restored", False):
+            return ev.accept()
+        for key in self.unsaved_pages():
+            self.goto(key)
+            if not self.pages[key].confirm_leave():
+                return ev.ignore()
         q = self.pages["queue"]
         if q.running():
             if QMessageBox.question(self, "Kuyruk çalışıyor",

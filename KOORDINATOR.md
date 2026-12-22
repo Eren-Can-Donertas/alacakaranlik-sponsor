@@ -52,18 +52,42 @@ Yeni sürüm yayınlanıp üyeler kurulum satırını yeniden çalıştırınca 
 
 ## Yeni sürüm yayınlamak
 
+Geliştirme ayrı bir dalda yapılır. Her gönderimde **Testler** iş akışı Windows, macOS ve Linux'ta çalışır ve her
+platformun sonucunu ayrı gösterir. main'e birleştirmeden önce üçünün de yeşil olması gerekir.
+
 ```bash
 cd ~/Desktop/SponsorMail
-.venv/bin/python -m pytest              # testler geçmeli
-# sponsormail/__init__.py içindeki __version__ değerini artır (ör. 1.0.1)
-git add -A && git commit -m "Sürüm 1.0.1: ..."
-git tag v1.0.1
-git push origin main v1.0.1
+.venv/bin/python -m pytest              # yerelde testler geçmeli
+# sponsormail/__init__.py içindeki __version__ değerini artır (ör. 1.0.2)
+git switch main && git merge --no-ff <dal>   # ya da GitHub'da PR'ı birleştir
+git tag v1.0.2
+git push origin main v1.0.2
 ```
 
-GitHub Actions Windows, Mac ve Linux sürümlerini 10 dakika kadar içinde derler ve Releases'a yükler.
-Durumu deponun **Actions** sekmesinden izleyebilirsin. Bittiğinde üyelere "kurulum satırını tekrar
-çalıştırın" demen yeterli.
+Etiket gönderilince **Paketle** iş akışı:
+
+1. etiketin `__version__` ile aynı olduğunu denetler (farklıysa durur),
+2. üç platformda bütün testleri çalıştırır (biri başarısızsa yayın yapılmaz),
+3. paketleri oluşturur ve her birini kendi platformunda `--self-test` ile açıp doğrular,
+4. paketleri, kurulum betiklerini ve `SHA256SUMS.txt`'yi Releases'a yükler, GitHub kaynak kanıtı (attestation) üretir.
+
+Bittiğinde üyelere "kurulum satırını tekrar çalıştırın" demen yeterli. Kurulum betikleri `SHA256SUMS.txt`
+olmayan bir sürümü kurmaz.
+
+**Sıralama notu:** main'deki `kur.ps1` / `kur.sh` doğrudan kullanıcıya gittiği için birleştirme ile etiketi aynı anda
+gönder. Arada kalan birkaç dakikada kurulum denenirse betik güvenli şekilde durur ("Doğrulama dosyası…") ve eski
+sürüme dokunmaz.
+
+## Geri dönüş planı
+
+- **Kullanıcı tarafı:** Güncelleme başarısız olursa eski sürüm zaten yerinde kalır. Yeni sürümde sorun çıkarsa
+  önceki sürüme dönmek için Releases'tan eski sürümün paketini elle kur (README → "Komut çalıştırmadan kurmak")
+  ya da `ALACAKARANLIK_TAG=v1.0.0` ortam değişkeniyle kurulum betiğini çalıştır.
+- **Veri tarafı:** Veritabanı ilk kez yeni bir şemaya geçerken `yedekler/migration_oncesi_v*_*.sqlite3` kopyası
+  alınır. v1.0.1 şemayı değiştirmez (v3'te kalır), yani v1.0.0'a dönüşte veri uyumludur. Daha yeni bir şemayla
+  yazılmış veriyi eski sürüm açmaz ve hiçbir şeyi değiştirmeden uyarır.
+- **Depo tarafı:** Sorunlu bir sürümü Releases'ta "pre-release" yap ya da sil; `releases/latest` bir önceki
+  sürümü göstermeye başlar. main'deki birleştirmeyi `git revert -m 1 <birleştirme-commit>` ile geri al.
 
 ## Geliştirme
 

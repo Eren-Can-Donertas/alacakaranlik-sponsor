@@ -620,9 +620,18 @@ class SettingsPage(QWidget):
         v.addLayout(h)
         self.bl = QListWidget()
         v.addWidget(self.bl, 1)
-        r = QPushButton("Seçili yedeği geri yükle (önce mevcut durum yedeklenir, uygulama kapanır)")
-        r.clicked.connect(self.restore)
-        v.addWidget(r)
+        rh = QHBoxLayout()
+        vb = QPushButton("Seçili yedeği doğrula")
+        vb.clicked.connect(self.verify_selected)
+        r = QPushButton("Seçili yedeği geri yükle…")
+        r.setToolTip("Önce yedek doğrulanır ve neyin değişeceği gösterilir; onay verirsen mevcut durum yedeklenir.")
+        r.clicked.connect(lambda: self.restore())
+        rf = QPushButton("Başka bir yedek dosyasından geri yükle…")
+        rf.clicked.connect(self.restore_from_file)
+        for x in (vb, r, rf):
+            rh.addWidget(x)
+        rh.addStretch()
+        v.addLayout(rh)
         e = QPushButton("Durum tablosunu dışa aktar (Excel / CSV / JSON)…")
         e.clicked.connect(lambda: self.main.pages["institutions"].export())
         v.addWidget(e)
@@ -631,24 +640,81 @@ class SettingsPage(QWidget):
     def _backups(self):
         self.bl.clear()
         for f in sorted(self.ctx.paths.backups.glob("yedek_*.zip"), reverse=True):
-            it = QListWidgetItem(f"{f.name}   ({human_size(f.stat().st_size)})")
+            try:
+                size = human_size(f.stat().st_size)
+            except OSError:
+                continue
+            it = QListWidgetItem(f"{f.name}   ({size})")
             it.setData(Qt.UserRole, str(f))
             self.bl.addItem(it)
 
     def backup(self):
         paths = self.ctx.paths
-        self.ctx.run(lambda db: service.create_backup(paths), lambda p: info(self, f"Yedek alındı:\n{p}"), busy="Yedek alınıyor…")
 
-    def restore(self):
+        def done(p):
+            self._backups()
+            info(self, f"Yedek alındı ve doğrulandı:\n{p}")
+        self.ctx.run(lambda db: service.create_backup(paths), done,
+                     on_error=lambda e: warn(self, f"Yedek alınamadı; mevcut veriler etkilenmedi.\n\n{e}"),
+                     busy="Yedek alınıyor…")
+
+    def _selected_backup(self):
         it = self.bl.currentItem()
         if not it:
-            return warn(self, "Listeden bir yedek seçin.")
-        if self.main.pages["queue"].running():
-            return warn(self, "Önce gönderim kuyruğunu duraklatın.")
-        if not confirm(self, f"{Path(it.data(Qt.UserRole)).name} geri yüklenecek. Mevcut veriler önce otomatik yedeklenir, "
-                             "ardından uygulama kapanır. Devam edilsin mi?"):
+            warn(self, "Listeden bir yedek seç.")
+            return None
+        return Path(it.data(Qt.UserRole))
+
+    def verify_selected(self):
+        p = self._selected_backup()
+        if p:
+            self.ctx.run(lambda db: service.verify_backup(p),
+                         lambda i: info(self, f"✓ {p.name} sağlam.\n\n" + self._describe(i)),
+                         on_error=lambda e: warn(self, f"✗ {p.name} doğrulanamadı:\n\n{e}"), busy="Yedek doğrulanıyor…")
+
+    @staticmethod
+    def _describe(i) -> str:
+        return (f"Oluşturulma: {display(i.created_at) if i.created_at else 'bilinmiyor (eski biçim)'}"
+                f"{(' · uygulama ' + i.app_version) if i.app_version else ''} · şema v{i.schema_version}\n"
+                f"İçerik: {', '.join(f'{v} {k}' for k, v in i.counts.items())}; {i.files} dosya, "
+                f"{human_size(i.total_bytes)}\n"
+                f"Doğrulama: ZIP yapısı ve CRC ✓ · veritabanı bütünlüğü ✓ · "
+                f"{'her dosyanın SHA-256 değeri ✓' if i.has_manifest else 'SHA-256 listesi yok (v1.0.0 biçimi)'}")
+
+    def restore_from_file(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Yedek dosyası seç", str(Path.home()), "Yedek (*.zip)")
+        if f:
+            self.restore(Path(f))
+
+    def restore(self, path: Path | None = None):
+        path = path or self._selected_backup()
+        if not path:
             return
-        self.main.restore_and_quit(Path(it.data(Qt.UserRole)))
+        if self.main.pages["queue"].running():
+            return warn(self, "Önce gönderim kuyruğunu duraklat.")
+        for key in self.main.unsaved_pages():
+            if not self.main.pages[key].confirm_leave():
+                return
+        paths = self.ctx.paths
+        self.ctx.run(lambda db: (service.verify_backup(path), service.current_counts(paths)),
+                     lambda res: self._confirm_restore(path, *res),
+                     on_error=lambda e: warn(self, f"Bu yedek geri yüklenemez; hiçbir şey değiştirilmedi.\n\n{e}"),
+                     busy="Yedek doğrulanıyor…")
+
+    def _confirm_restore(self, path: Path, i, now: dict):
+        mode = "demo" if self.ctx.demo else "real"
+        if i.mode and i.mode != mode:
+            return warn(self, f"Bu yedek {'demo' if i.mode == 'demo' else 'gerçek'} veriye ait; buraya geri yüklenemez.")
+        rows = "\n".join(f"  {k:<14} şu an {now.get(k, 0):>6}   →   yedekte {v:>6}" for k, v in i.counts.items())
+        text = (f"Geri yüklenecek yedek: {path.name}\n{self._describe(i)}\n\n"
+                f"NE DEĞİŞECEK — mevcut veriler yedektekilerle DEĞİŞTİRİLECEK:\n{rows}\n"
+                "  ayrıca: ekler, gönderim/gelen mail arşivleri, içe aktarılan liste kopyaları ve ayarlar "
+                "(posta hesabı, profil, takım, şablonlar)\n\n"
+                "DEĞİŞMEYECEK: loglar ve diğer yedek dosyaları.\n\n"
+                "GÜVENLİK: Değişiklikten önce mevcut durumun tam yedeği alınır. Bir adım başarısız olursa hiçbir şey "
+                "değişmez ve mevcut verilerin olduğu gibi kalır. İşlem bitince uygulama kapanır; yeniden açman gerekir.")
+        if show_text(self, "Yedekten geri yükle — onay", text, ok_text="Anladım, geri yükle"):
+            self.main.restore_and_quit(path)
 
     # ================================================================ yükleme
     def load_all(self):

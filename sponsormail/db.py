@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import uuid
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from .timeutil import now_iso
@@ -191,18 +194,79 @@ MIGRATIONS: list[str] = [
 ]
 
 
+SCHEMA_VERSION = len(MIGRATIONS)
+REQUIRED_TABLES = ("settings", "institutions", "templates", "drafts", "outbox", "messages")
+
+
+class SchemaError(Exception):
+    """Veritabanı bu sürümün tanımadığı (daha yeni) bir şemada; açılmadı, hiçbir şey değiştirilmedi."""
+
+
+class MigrationError(Exception):
+    """Şema güncellemesi başarısız oldu; transaction geri alındı, veriler eski hâlinde."""
+
+
+_SENSITIVE_KEY = re.compile(r"pass(word|wd)?\b|password|parola|şifre|sifre|secret|token|api[_-]?key|credential", re.I)
+
+
+def find_sensitive_key(value, path: str = "") -> str | None:
+    """İç içe sözlük/listelerde şifre benzeri bir anahtar varsa yolunu döndürür (ör. 'account.smtp_password')."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            here = f"{path}.{k}" if path else str(k)
+            if _SENSITIVE_KEY.search(str(k)):
+                return here
+            hit = find_sensitive_key(v, here)
+            if hit:
+                return hit
+    elif isinstance(value, (list, tuple)):
+        for i, v in enumerate(value):
+            hit = find_sensitive_key(v, f"{path}[{i}]")
+            if hit:
+                return hit
+    return None
+
+
+def integrity_problems(conn: sqlite3.Connection) -> list[str]:
+    """PRAGMA integrity_check + foreign_key_check sonuçları. Boş liste = sağlam."""
+    out = []
+    rows = [r[0] for r in conn.execute("PRAGMA integrity_check").fetchall()]
+    if rows != ["ok"]:
+        out += [f"integrity_check: {r}" for r in rows[:20]]
+    fk = conn.execute("PRAGMA foreign_key_check").fetchall()
+    out += [f"foreign_key_check: tablo {r[0]}, satır {r[1]} -> {r[2]}" for r in fk[:20]]
+    return out
+
+
+def sqlite_backup(src_path: Path | str, dst_path: Path | str) -> None:
+    """SQLite'ın çevrimiçi yedekleme API'siyle tutarlı kopya (WAL'daki son kayıtlar dahil)."""
+    src = sqlite3.connect(str(src_path), timeout=30)
+    dst = sqlite3.connect(str(dst_path))
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+
 class Database:
     """Her iş parçacığı kendi Database nesnesini (kendi bağlantısını) açar."""
 
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, backup_dir: Path | str | None = None):
         self.path = str(path)
+        self.backup_dir = Path(backup_dir) if backup_dir else Path(self.path).parent / "yedekler"
+        self.migration_backup: Path | None = None
         self.conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA busy_timeout=30000")
         self._depth = 0
-        self.migrate()
+        try:
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA busy_timeout=30000")
+            self.migrate()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         try:
@@ -210,32 +274,94 @@ class Database:
         except sqlite3.Error:
             pass
 
+    def schema_version(self) -> int:
+        return self.conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def integrity_problems(self) -> list[str]:
+        return integrity_problems(self.conn)
+
     # --- migration -----------------------------------------------------------
-    def migrate(self) -> None:
-        cur = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        for i in range(cur, len(MIGRATIONS)):
+    def _has_user_tables(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                                 "LIMIT 1").fetchone() is not None
+
+    def migrate(self, migrations: list[str] | None = None) -> None:
+        """user_version'a göre eksik migration'ları sırayla uygular.
+
+        - Şema bu sürümün bildiğinden YENİYSE açılmaz (SchemaError); veriye dokunulmaz.
+        - Var olan bir veritabanı güncellenecekse önce SQLite yedekleme API'siyle kopyası alınır.
+        - Her adım ayrı transaction'dır; adımın sonunda (commit'ten ÖNCE) integrity_check ve
+          foreign_key_check çalışır. Hata olursa o adım geri alınır ve MigrationError fırlatılır.
+        """
+        migrations = MIGRATIONS if migrations is None else migrations
+        cur = self.schema_version()
+        target = len(migrations)
+        if cur > target:
+            raise SchemaError(f"Veri dosyası daha yeni bir uygulama sürümüyle oluşturulmuş (şema v{cur}); bu sürüm "
+                              f"en çok v{target}'i tanıyor. Veriler değiştirilmedi. Uygulamayı güncelleyin: {self.path}")
+        if cur == target:
+            return
+        if cur > 0 or self._has_user_tables():
+            problems = self.integrity_problems()
+            if problems:
+                raise MigrationError("Veritabanı güncellemeden önce bütünlük denetiminden geçemedi; güncelleme "
+                                     "yapılmadı: " + "; ".join(problems[:3]))
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            dst = self.backup_dir / f"migration_oncesi_v{cur}_{stamp}_{uuid.uuid4().hex[:6]}.sqlite3"
+            tmp = dst.with_name(dst.name + ".part")
+            sqlite_backup(self.path, tmp)
+            chk = sqlite3.connect(str(tmp))
+            try:
+                bad = integrity_problems(chk)
+            finally:
+                chk.close()
+            if bad:
+                tmp.unlink(missing_ok=True)
+                raise MigrationError("Güncelleme öncesi yedek doğrulanamadı; güncelleme yapılmadı: " + "; ".join(bad[:3]))
+            tmp.replace(dst)
+            self.migration_backup = dst
+        for i in range(cur, target):
             self.conn.execute("BEGIN IMMEDIATE")
             try:
                 # başka bir bağlantı araya girip uygulamış olabilir
-                if self.conn.execute("PRAGMA user_version").fetchone()[0] > i:
+                if self.schema_version() > i:
                     self.conn.execute("ROLLBACK")
                     continue
-                for stmt in _split_sql(MIGRATIONS[i]):
+                for stmt in _split_sql(migrations[i]):
                     self.conn.execute(stmt)
                 self.conn.execute(f"PRAGMA user_version={i + 1}")
+                problems = self.integrity_problems()
+                if problems:
+                    raise sqlite3.DatabaseError("bütünlük denetimi: " + "; ".join(problems[:3]))
                 self.conn.execute("COMMIT")
-            except Exception:
-                self.conn.execute("ROLLBACK")
-                raise
+            except Exception as e:
+                try:
+                    self.conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                where = f" Güncelleme öncesi kopya: {self.migration_backup}" if self.migration_backup else ""
+                raise MigrationError(f"Veritabanı v{i} → v{i + 1} güncellemesi başarısız oldu ve geri alındı "
+                                     f"({type(e).__name__}: {e}). Veriler v{i} hâlinde duruyor.{where}") from e
 
     # --- transaction ---------------------------------------------------------
     @contextmanager
     def tx(self):
-        """BEGIN IMMEDIATE ile yazma transaction'ı (iç içe çağrı güvenli)."""
+        """BEGIN IMMEDIATE ile yazma transaction'ı. İç içe çağrılar SAVEPOINT kullanır: iç blok hata verirse
+        yalnız onun yaptıkları geri alınır; dış blok o hatayı yakalayıp devam etse bile iç bloğun yarım
+        kalan yazmaları commit edilmez."""
         if self._depth:
+            name = f"sp_{self._depth}"
+            self.conn.execute(f"SAVEPOINT {name}")
             self._depth += 1
             try:
                 yield self.conn
+            except BaseException:
+                self.conn.execute(f"ROLLBACK TO {name}")
+                self.conn.execute(f"RELEASE {name}")
+                raise
+            else:
+                self.conn.execute(f"RELEASE {name}")
             finally:
                 self._depth -= 1
             return
@@ -270,8 +396,15 @@ class Database:
             return default
 
     def set(self, key: str, value) -> None:
-        if "password" in key.lower() or "sifre" in key.lower():
-            raise ValueError("Şifre veritabanına kaydedilemez.")
+        hit = key if _SENSITIVE_KEY.search(key) else find_sensitive_key(value, key)
+        if hit:
+            raise ValueError(f"Şifre veya erişim anahtarı veritabanına kaydedilemez ({hit}).")
+        try:
+            from .service import contains_secret
+            if contains_secret(json.dumps(value, ensure_ascii=False)):
+                raise ValueError(f"Bu oturumun şifresi bir ayarın içinde görünüyor; kaydedilmedi ({key}).")
+        except ImportError:
+            pass
         self.x("INSERT INTO settings(key,value) VALUES(?,?) "
                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (key, json.dumps(value, ensure_ascii=False)))

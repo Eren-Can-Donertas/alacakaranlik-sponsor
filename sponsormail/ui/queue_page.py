@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QT
 from .. import imap, sendqueue as sq
 from ..db import SEND_STATUS, get_limits
 from ..timeutil import display
-from .common import Ctx, ask_password, confirm, fill_table, info, make_table, selected_ids, warn
+from .common import Ctx, FlowLayout, ask_password, confirm, fill_table, info, make_table, muted_css, selected_ids, warn
 
 log = logging.getLogger("sponsormail.queue")
 
@@ -90,9 +90,10 @@ class QueuePage(QWidget):
         lay.addWidget(self.bar)
         self.limits = QLabel()
         self.limits.setWordWrap(True)
-        self.limits.setStyleSheet("color:#555;")
+        self.limits.setStyleSheet(muted_css())
         lay.addWidget(self.limits)
-        h = QHBoxLayout()
+        h_w = QWidget()
+        h = FlowLayout(h_w)
         self.b_start = QPushButton("▶ Başlat / Devam")
         self.b_pause = QPushButton("⏸ Duraklat")
         self.b_cancel = QPushButton("Bekleyenlerin hepsini iptal et")
@@ -101,8 +102,7 @@ class QueuePage(QWidget):
         self.b_cancel.clicked.connect(self.cancel_all)
         for b in (self.b_start, self.b_pause, self.b_cancel):
             h.addWidget(b)
-        h.addStretch()
-        lay.addLayout(h)
+        lay.addWidget(h_w)
         self.tabs = QTabWidget()
         cols = ["Firma", "Alıcı", "Konu", "Durum", "Deneme", "Zaman", "Ayrıntı"]
         self.t_wait, self.t_ok, self.t_err = make_table(cols), make_table(cols), make_table(cols)
@@ -118,19 +118,19 @@ class QueuePage(QWidget):
             v = QVBoxLayout(w)
             v.addWidget(t)
             if btns:
-                bh = QHBoxLayout()
+                bh_w = QWidget()
+                bh = FlowLayout(bh_w)
                 for text, fn in btns:
                     b = QPushButton(text)
                     b.clicked.connect(fn)
                     bh.addWidget(b)
-                bh.addStretch()
-                v.addLayout(bh)
+                v.addWidget(bh_w)
             self.tabs.addTab(w, name)
         lay.addWidget(self.tabs, 1)
         note = QLabel("“Sunucu kabul etti” yalnız posta sunucusunun iletiyi teslim aldığını gösterir; alıcıya ulaştığı, "
                       "okunduğu veya sponsorluğun kabul edildiği anlamına gelmez. Uygulama kapalıyken ya da bilgisayar uyurken gönderim yapılmaz.")
         note.setWordWrap(True)
-        note.setStyleSheet("color:#555;")
+        note.setStyleSheet(muted_css())
         lay.addWidget(note)
 
     def running(self) -> bool:

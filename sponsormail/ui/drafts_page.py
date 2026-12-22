@@ -14,8 +14,8 @@ from .. import ai, compose, sendqueue as sq
 from ..db import SEND_STATUS
 from ..team import get_team
 from ..timeutil import display
-from .common import (Ctx, apply_filter, confirm, fill_table, human_size, info, make_table, selected_ids, show_text,
-                     warn)
+from .common import (Ctx, FlowLayout, apply_filter, ask_unsaved, confirm, danger, fill_table, human_size, info,
+                     make_table, scroll_wrap, selected_ids, show_text, warn)
 
 KIND_TR = {"first": "İlk mail", "reminder": "Hatırlatma", "reply": "Yanıt"}
 ATT_KINDS = [("proje", "Proje dosyası"), ("rapor", "Teknik rapor"), ("sunum", "Sunum"), ("talep", "Talep listesi / BOM"),
@@ -48,7 +48,8 @@ class DraftsPage(QWidget):
         self.table = make_table(["Firma", "Alıcı", "Tür", "Konu", "Gönderim durumu", "Ek", "Kaynak", "Not"])
         self.table.itemSelectionChanged.connect(self.on_select)
         lv.addWidget(self.table, 1)
-        g = QHBoxLayout()
+        g_w = QWidget()
+        g = FlowLayout(g_w)
         self.ai_enabled = bool(os.environ.get("SPONSORMAIL_AI") or (ctx.db.get("ai", {}) or {}).get("model"))
         for text, fn, tip in (
                 *([("Seçilenleri AI ile yaz", self.ai_selected, "Yerel modelle yeniden yazar; onay gerektirir, göndermez.")]
@@ -60,9 +61,12 @@ class DraftsPage(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(fn)
             g.addWidget(b)
-        lv.addLayout(g)
+        lv.addWidget(g_w)
+        self.table.setMinimumWidth(260)
+        split.setChildrenCollapsible(False)
         split.addWidget(left)
-        split.addWidget(self._editor())
+        ed = scroll_wrap(self._editor())
+        split.addWidget(ed)
         split.setSizes([640, 620])
         lay.addWidget(split, 1)
 
@@ -82,12 +86,15 @@ class DraftsPage(QWidget):
         form.addRow("Konu:", self.e_subject)
         v.addLayout(form)
         self.e_body = QPlainTextEdit()
+        self.e_body.setMinimumHeight(180)
         v.addWidget(self.e_body, 1)
         v.addWidget(QLabel("<b>Ekler</b> — yalnız işaretli dosyalar bu maile eklenir (ör. kurumsal proje dosyası PDF)"))
         self.atts = QListWidget()
-        self.atts.setMaximumHeight(96)
+        self.atts.setMinimumHeight(56)
+        self.atts.setMaximumHeight(110)
         v.addWidget(self.atts)
-        ah = QHBoxLayout()
+        ah_w = QWidget()
+        ah = FlowLayout(ah_w)
         self.att_kind = QComboBox()
         for k, s in ATT_KINDS:
             self.att_kind.addItem(s, k)
@@ -95,12 +102,12 @@ class DraftsPage(QWidget):
         add.clicked.connect(self.add_file)
         ah.addWidget(self.att_kind)
         ah.addWidget(add)
-        ah.addStretch()
-        v.addLayout(ah)
+        v.addWidget(ah_w)
         self.state = QLabel()
         self.state.setWordWrap(True)
         v.addWidget(self.state)
-        b = QHBoxLayout()
+        b_w = QWidget()
+        b = FlowLayout(b_w)
         self.buttons = []
         for text, fn, tip in (
                 ("Kaydet", self.save, "Onaylı taslakta değişiklik onayı geçersiz kılar."),
@@ -116,7 +123,7 @@ class DraftsPage(QWidget):
             self.buttons.append(x)
             if text == "Değişiklikleri karşılaştır":
                 self.diff_btn = x
-        v.addLayout(b)
+        v.addWidget(b_w)
         return w
 
     # --- veri ---
@@ -144,8 +151,38 @@ class DraftsPage(QWidget):
         ids = selected_ids(self.table)
         new = ids[0] if len(ids) == 1 else None
         if new != self.current:
+            if self.is_dirty() and not self.confirm_leave():
+                keep = self.current
+                self.table.blockSignals(True)
+                self.table.clearSelection()
+                for r in range(self.table.rowCount()):
+                    it = self.table.item(r, 0)
+                    if it is not None and it.data(Qt.UserRole) == keep:
+                        self.table.selectRow(r)
+                        break
+                self.table.blockSignals(False)
+                return
             self.current = new
             self.load_editor()
+
+    # --- kaydedilmemiş değişiklik koruması ---
+    def _editor_state(self):
+        return (self.e_to.text(), self.e_subject.text(), self.e_body.toPlainText(), tuple(sorted(self._checked_atts())))
+
+    def is_dirty(self) -> bool:
+        return getattr(self, "_loaded_state", None) is not None and self._editor_state() != self._loaded_state
+
+    def confirm_leave(self) -> bool:
+        if not self.is_dirty():
+            return True
+        ans = ask_unsaved(self, "Açık taslakta kaydedilmemiş değişiklikler var (alıcı, konu, metin veya ekler).")
+        if ans == "save":
+            return self.save()
+        if ans == "discard":
+            self._loaded_state = None
+            self._sig = "x"
+            return True
+        return False
 
     def load_editor(self, force=False):
         db = self.ctx.db
@@ -155,6 +192,8 @@ class DraftsPage(QWidget):
         sig = (d["id"], d["updated_at"], d["send_status"], d["approved_hash"], d["review_note"]) if d else None
         if not force and sig == getattr(self, "_sig", "x"):
             return
+        if not force and d is not None and self.is_dirty() and getattr(self, "_loaded_id", None) == d["id"]:
+            return                     # kullanıcı bu taslağı düzenliyor: arka plan yenilemesi üstüne yazmasın
         self._sig = sig
         locked = bool(d) and d["send_status"] in compose.LOCKED_STATES
         for w in (self.e_to, self.e_subject, self.e_body, self.atts, *self.buttons):
@@ -164,6 +203,7 @@ class DraftsPage(QWidget):
         if not d:
             self.head.setText("Bir taslak seçin. Çoklu seçimle toplu onay/kuyruk işlemleri yapılır.")
             self.e_to.clear(); self.e_subject.clear(); self.e_body.clear(); self.state.clear(); self.e_cc.clear()
+            self._loaded_state, self._loaded_id = None, None
             return
         self.head.setText(f"<b>{d['iname'] or '(adı bilinmiyor)'}</b> — {KIND_TR.get(d['kind'])} ({d['language'].upper()})")
         self.e_to.setText(d["to_email"])
@@ -185,10 +225,11 @@ class DraftsPage(QWidget):
         if d["approved_at"]:
             txt += f" — taslak onayı: {display(d['approved_at'])} (bu SENİN onayındır; firmanın sponsorluk onayı değildir)"
         if d["review_note"]:
-            txt += f"<br><span style='color:#b02a37'>{html.escape(d['review_note'])}</span>"
+            txt += f"<br><span style='color:{danger()}'>{html.escape(d['review_note'])}</span>"
         if locked:
             txt += "<br>Kuyruktaki/gönderilmiş taslak düzenlenemez."
         self.state.setText(txt)
+        self._loaded_state, self._loaded_id = self._editor_state(), d["id"]
 
     def _checked_atts(self) -> list[int]:
         return [self.atts.item(i).data(Qt.UserRole) for i in range(self.atts.count())
@@ -209,6 +250,8 @@ class DraftsPage(QWidget):
             self.ctx.db.x("UPDATE drafts SET source='manual' WHERE id=?", (self.current,))
         if dropped and not quiet:
             info(self, "İçerik değiştiği için bu taslağın onayı geçersiz oldu. Yeniden onaylamanız gerekir.")
+        self._loaded_state = None
+        self.ctx.status.emit("Taslak kaydedildi")
         self.ctx.data_changed.emit()
         return True
 

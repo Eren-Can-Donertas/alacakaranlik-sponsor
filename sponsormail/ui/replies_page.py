@@ -13,7 +13,8 @@ from ..db import APP_STATUS
 from ..institutions import normalize_email
 from ..mailparse import strip_quoted
 from ..timeutil import display
-from .common import Ctx, apply_filter, confirm, fill_table, info, make_table, selected_ids, show_text, warn
+from .common import (Ctx, FlowLayout, apply_filter, confirm, danger, fill_table, info, make_table, muted_css,
+                     scroll_wrap, selected_ids, show_text, warn)
 
 KIND_TR = {"human": "Yanıt", "auto_reply": "Otomatik yanıt", "dsn": "Teslim hatası (DSN)"}
 STRENGTH_TR = {"strong": "Kesin", "weak": "ZAYIF — inceleyin", "manual": "Elle", "none": "Eşleşmedi"}
@@ -48,7 +49,8 @@ class RepliesPage(QWidget):
         super().__init__()
         self.ctx, self.main, self.current, self._sig = ctx, main, None, "x"
         lay = QVBoxLayout(self)
-        bar = QHBoxLayout()
+        bar_w = QWidget()
+        bar = FlowLayout(bar_w)
         self.filter = QComboBox()
         for k, s in (("todo", "Yeni / karar bekleyenler"), ("review", "Eşleşmesi incelenecekler"), ("all", "Tüm gelenler"),
                      ("dsn", "Teslim hataları"), ("auto", "Otomatik yanıtlar")):
@@ -59,7 +61,8 @@ class RepliesPage(QWidget):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Ara…")
         self.search.textChanged.connect(lambda t: apply_filter(self.table, t))
-        bar.addWidget(self.search, 1)
+        self.search.setMinimumWidth(220)
+        bar.addWidget(self.search)
         for text, fn in (("Şimdi eşitle", lambda: self.main.sync_now(manual=True)),
                          ("Yanıt içe aktar (.eml/.mbox)…", self.import_files)):
             b = QPushButton(text)
@@ -69,16 +72,19 @@ class RepliesPage(QWidget):
             b = QPushButton("DEMO: sahte yanıtları yükle")
             b.clicked.connect(self.load_demo)
             bar.addWidget(b)
-        lay.addLayout(bar)
+        lay.addWidget(bar_w)
         self.sync_info = QLabel()
         self.sync_info.setWordWrap(True)
-        self.sync_info.setStyleSheet("color:#555;")
+        self.sync_info.setStyleSheet(muted_css())
         lay.addWidget(self.sync_info)
         split = QSplitter(Qt.Horizontal)
         self.table = make_table(["Tarih", "Kimden", "Konu", "Tür", "Firma", "Eşleşme", "Karar / öneri"])
         self.table.itemSelectionChanged.connect(self.on_select)
         split.addWidget(self.table)
-        split.addWidget(self._panel())
+        split.setChildrenCollapsible(False)
+        self.table.setMinimumWidth(260)
+        pn = scroll_wrap(self._panel())
+        split.addWidget(pn)
         split.setSizes([640, 640])
         lay.addWidget(split, 1)
 
@@ -221,7 +227,7 @@ class RepliesPage(QWidget):
                    f"<b>İstenen belgeler:</b> {', '.join(a['requested_documents']) or '—'} · <b>Son tarih:</b> {a.get('deadline') or '—'} · "
                    f"<b>Tutar:</b> {amount}<br><b>Sonraki adım:</b> {a.get('next_step') or '—'}")
             if a.get("problems"):
-                txt += "<br><span style='color:#b02a37'>⚠ " + "<br>⚠ ".join(a["problems"]) + "</span>"
+                txt += f"<br><span style='color:{danger()}'>⚠ " + "<br>⚠ ".join(a["problems"]) + "</span>"
             self.sugg.setText(txt)
             if not m["user_category"]:
                 self.d_cat.setCurrentIndex(self.d_cat.findData(a["category"] if not (a.get("needs_manual") and a["category"] == "support_confirmed") else "other"))

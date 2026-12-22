@@ -12,7 +12,8 @@ from .. import compose, institutions as im, tracking
 from ..ai import CURRENCIES, FREQUENCIES
 from ..db import APP_STATUS, SEND_STATUS, get_profile
 from ..timeutil import display, now_iso, parse_user_date
-from .common import (Ctx, apply_filter, confirm, fill_table, info, make_table, selected_ids, show_text, warn)
+from .common import (Ctx, FlowLayout, apply_filter, ask_unsaved, confirm, fill_table, info, make_table, muted_css,
+                     scroll_wrap, selected_ids, show_text, warn)
 
 FILTERS = [("new", "Yazılacaklar (henüz mail atılmamış)"), ("all", "Tümü"), ("awaiting", "Yanıt bekleyenler"),
            ("replied", "Yeni yanıtı olanlar"), ("dup", "Tekrar incelemesi gerekenler"),
@@ -161,8 +162,10 @@ class InstitutionsPage(QWidget):
     def __init__(self, ctx: Ctx, main):
         super().__init__()
         self.ctx, self.main, self.current = ctx, main, None
+        self._loaded_state = None
         lay = QVBoxLayout(self)
-        bar = QHBoxLayout()
+        bar_w = QWidget()
+        bar = FlowLayout(bar_w)
         for text, fn, tip in (
                 ("Listeyi yükle (Excel/CSV)…", lambda: self.import_list(False),
                  "Ortak sponsor listesini aç; sana atanmış firmalar eklenir."),
@@ -176,11 +179,10 @@ class InstitutionsPage(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(fn)
             bar.addWidget(b)
-        bar.addStretch()
-        lay.addLayout(bar)
+        lay.addWidget(bar_w)
         self.hist = QLabel()
         self.hist.setWordWrap(True)
-        self.hist.setStyleSheet("color:#555;")
+        self.hist.setStyleSheet(muted_css())
         lay.addWidget(self.hist)
         fbar = QHBoxLayout()
         self.filter = QComboBox()
@@ -199,15 +201,21 @@ class InstitutionsPage(QWidget):
         fbar.addWidget(self.count)
         lay.addLayout(fbar)
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
         self.table = make_table(["Firma", "E-posta", "Sorumlu", "Durum", "Gönderim", "Son temas", "Takip",
                                  "Öncelik", "Somut talep", "Uyarı / engel"])
         self.table.horizontalHeader().setSortIndicator(7, Qt.AscendingOrder)     # önce P1
         self.table.itemSelectionChanged.connect(self.on_select)
+        self.table.setMinimumWidth(280)
         split.addWidget(self.table)
-        split.addWidget(self._side_panel())
+        side = scroll_wrap(self._side_panel())          # küçük ekranda alanlar ezilmez, panel kaydırılır
+        split.addWidget(side)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
         split.setSizes([900, 480])
         lay.addWidget(split, 1)
-        act = QHBoxLayout()
+        act_w = QWidget()
+        act = FlowLayout(act_w)
         self.tpl = QComboBox()
         act.addWidget(QLabel("Şablon:"))
         act.addWidget(self.tpl)
@@ -220,9 +228,8 @@ class InstitutionsPage(QWidget):
         b3.clicked.connect(self.from_history)
         act.addWidget(b1)
         act.addWidget(b2)
-        act.addStretch()
         act.addWidget(b3)
-        lay.addLayout(act)
+        lay.addWidget(act_w)
 
     # --- yan panel ---
     def _side_panel(self) -> QWidget:
@@ -290,25 +297,80 @@ class InstitutionsPage(QWidget):
         lt.setWordWrap(True)
         v.addWidget(lt)
         self.f_request = QPlainTextEdit()
-        self.f_request.setMaximumHeight(60)
+        self.f_request.setMinimumHeight(56)
+        self.f_request.setMaximumHeight(110)
         v.addWidget(self.f_request)
+        _l = QLabel("<b>Not</b>")
+        _l.setWordWrap(True)
+        v.addWidget(_l)
         self.f_note = QPlainTextEdit()
-        self.f_note.setPlaceholderText("Notlar")
-        self.f_note.setMaximumHeight(70)
+        self.f_note.setPlaceholderText("Bu firmayla ilgili notların (Kaydet'e basınca kaydedilir)")
+        self.f_note.setMinimumHeight(64)
+        self.f_note.setMaximumHeight(130)
         v.addWidget(self.f_note)
+        sh = QHBoxLayout()
         save = QPushButton("Kaydet")
+        save.setMinimumHeight(30)
         save.clicked.connect(self.save)
-        v.addWidget(save)
-        v.addWidget(QLabel("<b>Belge / son tarih görevleri</b> (işaretleyince tamamlanır)"))
+        self.save_btn = save
+        self.saved_lbl = QLabel("")
+        self.saved_lbl.setWordWrap(True)
+        sh.addWidget(save, 1)
+        sh.addWidget(self.saved_lbl, 1)
+        v.addLayout(sh)
+        _l = QLabel("<b>Belge / son tarih görevleri</b> (işaretleyince tamamlanır)")
+        _l.setWordWrap(True)
+        v.addWidget(_l)
         self.tasks = QListWidget()
-        self.tasks.setMaximumHeight(110)
+        self.tasks.setMinimumHeight(60)
+        self.tasks.setMaximumHeight(120)
         self.tasks.itemChanged.connect(self.task_toggled)
         v.addWidget(self.tasks)
-        v.addWidget(QLabel("<b>İletişim geçmişi</b>"))
+        _l = QLabel("<b>İletişim geçmişi</b>")
+        _l.setWordWrap(True)
+        v.addWidget(_l)
         self.history = QPlainTextEdit()
         self.history.setReadOnly(True)
+        self.history.setMinimumHeight(120)
         v.addWidget(self.history, 1)
+        for e in (self.f_contact, self.f_email, self.f_assignee, self.f_follow, self.f_deadline, self.f_pledge, self.f_recv):
+            e.textEdited.connect(self._edited)
+        for e in (self.f_note, self.f_request):
+            e.textChanged.connect(self._edited)
+        for c in (self.f_status, self.f_lang, self.f_pcur, self.f_pfreq, self.f_rcur):
+            c.activated.connect(self._edited)
         return w
+
+    # --- kaydedilmemiş değişiklik koruması ---
+    def _field_state(self):
+        return (self.f_status.currentData(), self.f_assignee.text(), self.f_contact.text(), self.f_email.text(),
+                self.f_lang.currentData(), self.f_follow.text(), self.f_deadline.text(), self.f_pledge.text(),
+                self.f_pcur.currentData(), self.f_pfreq.currentData(), self.f_recv.text(), self.f_rcur.currentData(),
+                self.f_note.toPlainText(), self.f_request.toPlainText())
+
+    def is_dirty(self) -> bool:
+        return self._loaded_state is not None and self._field_state() != self._loaded_state
+
+    def _edited(self, *_):
+        if self.is_dirty():
+            self.saved_lbl.setText("● Kaydedilmemiş değişiklik var")
+            self.saved_lbl.setStyleSheet("font-weight:bold;")
+        elif self._loaded_state is not None:
+            self.saved_lbl.setText("")
+
+    def confirm_leave(self) -> bool:
+        """Kaydedilmemiş değişiklik varsa sorar. Devam edilebilirse True."""
+        if not self.is_dirty():
+            return True
+        name = self.title.text().split("<br>")[0].replace("<b>", "").replace("</b>", "")
+        ans = ask_unsaved(self, f"{name} için kaydedilmemiş değişiklikler var (ör. not).")
+        if ans == "save":
+            return self.save()
+        if ans == "discard":
+            self._loaded_state = None
+            self._sig = "x"
+            return True
+        return False
 
     # --- veri ---
     def refresh(self):
@@ -369,7 +431,21 @@ class InstitutionsPage(QWidget):
 
     def on_select(self):
         ids = selected_ids(self.table)
-        self.current = ids[0] if len(ids) == 1 else None
+        new = ids[0] if len(ids) == 1 else None
+        if new != self.current and self.is_dirty():
+            keep = self.current
+            if not self.confirm_leave():
+                # seçimi değişiklik yapılan firmaya geri al; yazılanlar yerinde kalır
+                self.table.blockSignals(True)
+                self.table.clearSelection()
+                for r in range(self.table.rowCount()):
+                    it = self.table.item(r, 0)
+                    if it is not None and it.data(Qt.UserRole) == keep:
+                        self.table.selectRow(r)
+                        break
+                self.table.blockSignals(False)
+                return
+        self.current = new
         self.load_side()
 
     def load_side(self):
@@ -378,6 +454,11 @@ class InstitutionsPage(QWidget):
         sig = (r["id"], r["updated_at"], db.one("SELECT COUNT(*) c FROM institution_events WHERE institution_id=?", (r["id"],))["c"],
                db.one("SELECT COUNT(*) || '/' || COALESCE(SUM(done), 0) c FROM tasks WHERE institution_id=?", (r["id"],))["c"]) if r else None
         if sig == getattr(self, "_sig", "x"):
+            return
+        if r is not None and self.is_dirty() and getattr(self, "_loaded_id", None) == r["id"]:
+            # kullanıcı bu firmada yazıyor: arka planda veri değişse bile yazdıklarının üstüne yazma
+            self.saved_lbl.setText("● Kaydedilmemiş değişiklik var (bu sırada firma kaydı başka bir işlemle "
+                                   "güncellendi; Kaydet'e basarsan senin yazdıkların geçerli olur)")
             return
         self._sig = sig
         for w in (self.f_status, self.f_assignee, self.f_contact, self.f_email, self.f_lang, self.f_follow,
@@ -392,6 +473,8 @@ class InstitutionsPage(QWidget):
             self.title.setText("Bir firma seçin (çoklu seçimle toplu taslak hazırlanır)")
             self.history.setPlainText("")
             self.tasks.blockSignals(False)
+            self._loaded_state, self._loaded_id = None, None
+            self.saved_lbl.setText("")
             return
         self.title.setText(f"<b>{r['name'] or '(adı bilinmiyor)'}</b><br>{r['contact_title'] or ''} "
                            f"{('· ' + r['support_type']) if r['support_type'] else ''}"
@@ -430,6 +513,9 @@ class InstitutionsPage(QWidget):
         for e in db.q("SELECT * FROM institution_events WHERE institution_id=? ORDER BY id DESC LIMIT 40", (r["id"],)):
             lines.append(f"{display(e['at'])}  {e['text']}")
         self.history.setPlainText("\n".join(lines))
+        if getattr(self, "_loaded_id", None) != r["id"]:
+            self.saved_lbl.setText("")
+        self._loaded_state, self._loaded_id = self._field_state(), r["id"]
 
     def task_toggled(self, it):
         self.ctx.db.x("UPDATE tasks SET done=? WHERE id=?", (1 if it.checkState() == Qt.Checked else 0, it.data(Qt.UserRole)))
@@ -452,20 +538,24 @@ class InstitutionsPage(QWidget):
         v = float(t)
         return v if v > 0 else None
 
-    def save(self):
+    def save(self) -> bool:
         if not self.current:
-            return
+            warn(self, "Kaydetmek için tablodan tek bir firma seçili olmalı.")
+            return False
         db = self.ctx.db
         r = db.one("SELECT * FROM institutions WHERE id=?", (self.current,))
         try:
             pledge, recv = self._amount(self.f_pledge.text()), self._amount(self.f_recv.text())
         except ValueError:
-            return warn(self, "Tutar sayı olmalı (ör. 15000 veya 1.500,50).")
+            warn(self, "Kaydedilmedi: tutar sayı olmalı (ör. 15000 veya 1.500,50).")
+            return False
         follow, dead = parse_user_date(self.f_follow.text()), parse_user_date(self.f_deadline.text())
         if (self.f_follow.text().strip() and not follow) or (self.f_deadline.text().strip() and not dead):
-            return warn(self, "Tarih biçimi GG.AA.YYYY olmalı.")
+            warn(self, "Kaydedilmedi: tarih biçimi GG.AA.YYYY olmalı.")
+            return False
         if pledge and not self.f_pcur.currentData() or recv and not self.f_rcur.currentData():
-            return warn(self, "Tutar girildiyse para birimini de seçin (TL/EUR/USD birbirine karıştırılmaz).")
+            warn(self, "Kaydedilmedi: tutar girildiyse para birimini de seçin (TL/EUR/USD birbirine karıştırılmaz).")
+            return False
         email = self.f_email.text().strip()
         st, w = im.validate_email(email)
         if st == "suspicious":
@@ -474,13 +564,13 @@ class InstitutionsPage(QWidget):
         status = self.f_status.currentData()
         if status == "support_confirmed" and r["app_status"] != "support_confirmed" and not confirm(
                 self, "Bu firmayı 'Sponsor oldu' olarak işaretliyorsun.\nFirmadan açık ve kesin bir destek taahhüdü aldın mı?"):
-            return
+            return False
         assignee = self.f_assignee.text().strip()
         me = get_profile(db).get("full_name", "")
         if assignee != (r["assignee"] or "") and r["assignee"] and not im.assignee_matches(r["assignee"], me) and not confirm(
                 self, f"Bu firma '{r['assignee']}' kişisine atanmış. Sorumluyu değiştirmeden önce koordinatörle "
                       "konuştun mu? (Aynı firmaya iki kişi yazmasın.)"):
-            return
+            return False
         with db.tx():
             db.x("UPDATE institutions SET contact_name=?, email=?, email_norm=?, email_warning=?, language=?, followup_at=?, "
                  "deadline_at=?, pledge_amount=?, pledge_currency=?, pledge_frequency=?, received_amount=?, "
@@ -493,7 +583,18 @@ class InstitutionsPage(QWidget):
             if status != r["app_status"]:
                 im.set_app_status(db, self.current, status, "elle değiştirildi")
             im.refresh_duplicates(db)
+        saved = db.one("SELECT note, request_text, name FROM institutions WHERE id=?", (self.current,))
+        if (saved["note"] or "") != self.f_note.toPlainText().strip() or \
+                (saved["request_text"] or "") != self.f_request.toPlainText().strip():
+            warn(self, "Kayıt doğrulanamadı: veritabanındaki değer yazdığınla aynı değil. Lütfen tekrar dene.")
+            return False
+        from ..timeutil import display as _disp
+        self._loaded_state = None             # yeniden yüklemeye izin ver; yükleme yeni durumu kaydeder
+        self.saved_lbl.setText(f"✓ Kaydedildi ({_disp(now_iso())[-5:]})")
+        self.saved_lbl.setStyleSheet("")
+        self.ctx.status.emit(f"Kaydedildi: {saved['name'] or ''}")
         self.ctx.data_changed.emit()
+        return True
 
     # --- eylemler ---
     def import_list(self, status_mode: bool):

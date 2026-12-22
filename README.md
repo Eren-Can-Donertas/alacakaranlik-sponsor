@@ -48,6 +48,26 @@ curl -fsSL https://raw.githubusercontent.com/Eren-Can-Donertas/alacakaranlik-spo
 Aynı satırı tekrar çalıştır. Programın yeni sürümü gelir; firmaların, taslakların ve gönderdiğin mailler
 **silinmez**. Önce programı kapat.
 
+Kurulum satırı paketi indirdikten sonra **SHA-256 değerini** sürümle yayınlanan listeyle karşılaştırır, paketi
+ayrı bir klasörde açıp doğrular ve eski sürümü ancak bundan sonra değiştirir. İndirme yarıda kalırsa, paket
+bozuksa veya disk doluysa eski sürüm olduğu gibi kalır. Bir önceki güncelleme yarıda kesildiyse satır ilk iş
+eski çalışır sürümü geri koyar.
+
+### Komut çalıştırmadan kurmak (isteyenler için)
+
+İnternetten inen bir komutu doğrudan çalıştırmak istemiyorsan:
+
+1. <https://github.com/Eren-Can-Donertas/alacakaranlik-sponsor/releases/latest> sayfasından kendi sistemine
+   uygun paketi (`…-windows.zip`, `…-macos.zip`, `…-linux.tar.gz`) ve `SHA256SUMS.txt` dosyasını indir.
+2. Paketin SHA-256 değerini hesapla ve `SHA256SUMS.txt` içindekiyle karşılaştır:
+   - Windows (PowerShell): `Get-FileHash AlacakaranlikSponsor-windows.zip -Algorithm SHA256`
+   - Mac: `shasum -a 256 AlacakaranlikSponsor-macos.zip` · Linux: `sha256sum AlacakaranlikSponsor-linux.tar.gz`
+3. İstersen paketin bu depodaki GitHub Actions tarafından üretildiğini de doğrula (GitHub CLI gerekir):
+   `gh attestation verify AlacakaranlikSponsor-windows.zip --repo Eren-Can-Donertas/alacakaranlik-sponsor`
+4. Paketi aç: Windows'ta `AlacakaranlikSponsor` klasörünü `%LOCALAPPDATA%\Programs\` altına koy ve içindeki
+   `AlacakaranlikSponsor.exe`'yi çalıştır. Kurulum betikleri (`kur.ps1`, `kur.sh`) de aynı sayfada; indirip
+   okuduktan sonra yerel olarak çalıştırabilirsin.
+
 ---
 
 ## İlk açılış
@@ -107,6 +127,13 @@ ekranında düzenleyip kaydet; senin için ayrı bir kopya oluşur.
 | Kuyruk "Kota/politika engeli" ile durdu | Sağlayıcı geçici bir sınır koydu. Biraz bekle, sonra **Devam**. |
 | Windows'ta kurulum satırı hata verdi | İnternet bağlantını kontrol et. Ekranın fotoğrafını koordinatöre gönder. |
 | Linux'ta program açılmıyor | Terminal'de `sudo apt install libxcb-cursor0` çalıştır. |
+
+**Kaydet:** Firmalar ekranında bir alanı değiştirince panelde "● Kaydedilmemiş değişiklik var" yazar. Kaydet'e
+basınca "✓ Kaydedildi" görürsün. Kaydetmeden başka firmaya geçmek veya programı kapatmak istersen program sorar.
+
+**Yedekten geri yükleme:** Ayarlar → Yedek ve veri klasörü → yedeği seç → **Seçili yedeği geri yükle…** Önce yedek
+baştan sona doğrulanır ve neyin değişeceği (şu an kaç firma var, yedekte kaç firma var) gösterilir. Onay verirsen
+mevcut durumun yedeği alınır, sonra geri yükleme yapılır. Bir adım başarısız olursa mevcut verilerin değişmez.
 
 Veriler şu klasörde durur: Windows `%APPDATA%\AlacakaranlikSponsor`, Mac
 `~/Library/Application Support/AlacakaranlikSponsor`, Linux `~/.local/share/AlacakaranlikSponsor`.
